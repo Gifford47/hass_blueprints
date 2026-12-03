@@ -1,53 +1,66 @@
 blueprint:
   name: Waste Collection Reminder
+  author: Gifford47
+  source_url: https://github.com/Gifford47/hass_blueprints/blob/main/waste_collection_notifier.yaml
+  homeassistant:
+    min_version: "2026.5.0"
   description: |
     Flexible blueprint for the HACS integration "Waste Collection Schedule".
 
-    ## How "due tomorrow" is detected
+    ## Which waste types are due?
 
-    For each selected waste sensor, the blueprint checks (in order):
+    The reminder is triggered by the calendar of the integration (one trigger
+    per calendar event). The **target day** is the day of that calendar event;
+    for additional triggers (e.g. "person arrives home") it is tomorrow.
 
-    1. **Numeric Days To preset**: `state == "1"`. The cleanest match if you've configured your sensors with that preset.
-    2. **Default preset (date in state)**: Tomorrow's date appears as a substring of the state. Supports `DD.MM.YYYY` (e.g. `on Wed, 20.05.2026`) and `YYYY-MM-DD` (e.g. `on 2026-05-20`).
+    **Without waste sensors (recommended):** all calendar events of the target
+    day are used. Every waste type is its own event, so several types on the
+    same day are always listed completely.
 
-    Either match counts as "due tomorrow". The waste type name is always taken from `friendly_name`, with automatic cleanup of the `Waste Collection Schedule ` prefix and trailing parenthesized text like `(2-wöchentlich)`.
+    **With waste sensors:** only the selected sensors are checked (useful as a
+    filter). A sensor counts as due if its state matches one of the
+    integration's presets:
 
-    ## ⚠️ Tip: Rename sensors for cleanest output
+    - Numeric days: `1` (Numeric Days To)
+    - `in 1 days`, `Bioabfall in 1 days` (default state and presets)
+    - `Tomorrow` / `Today`
+    - A date: `DD.MM.YYYY`, `YYYY-MM-DD` or `MM/DD/YYYY` (e.g. `on Wed, 20.05.2026`)
 
-    The blueprint strips common cruft automatically, but for full control over how waste types appear in your notifications, rename each sensor in HA:
+    The waste type name is taken from the sensor's `friendly_name` (or the
+    calendar event's summary), with automatic cleanup of the
+    `Waste Collection Schedule ` prefix and trailing parenthesized text like
+    `(2-wöchentlich)`. Tip: rename sensors for the cleanest output.
 
-    Settings → Devices & Services → Waste Collection Schedule → click the sensor → ⚙️ Settings → Name
+    ## Notification targets
 
-    Example: `Waste Collection Schedule Bioabfall(2-wöchentlich)` → `Bioabfall`.
+    Select notify **entities**, e.g. `notify.pixel10`, or notify group helpers
+    (they are expanded to their members).
 
-    ## Notification services
+    - **Mobile app entities** are sent through their mobile app action
+      (`notify.mobile_app_<device>`) so the confirmation button, the tag and
+      clearing still work. `notify.send_message` only supports a title and a
+      message, no buttons.
+    - **All other notify entities** (ntfy, Telegram, e-mail, …) receive the
+      message via `notify.send_message`, without a button.
 
-    Enter notify service names (one per line) like:
+    The old text field for notify services is still available under
+    "Advanced" for existing setups.
 
-    ```
-    notify.mobile_app_user1_iphone
-    notify.mobile_app_user2_pixel
-    ```
-
-    Find your exact service names under **Developer Tools → Actions** by typing `notify.` in the dropdown. Use the `notify.mobile_app_*` services, NOT the bare notify entities — only the legacy services accept the `data.actions` payload needed for actionable notifications.
-
-    UI-helper notification groups (which exist only as entities, not services) don't work either. If you want a group, define it via YAML.
-
-    If the field is left empty, no notification is sent but the additional reminder actions still run.
-
-    ## Available Template Variables
+    ## Available template variables
 
     | Variable | Description |
     |---|---|
-    | `waste_list` | Python list of matching waste types |
+    | `waste_list` | List of matching waste types |
     | `waste_text` | Comma separated list |
-    | `waste_sentence` | "X will be collected tomorrow." (English) |
-    | `waste_sentence_de` | "Morgen wird X abgeholt." (Deutsch) |
-    | `waste_sentence2` | "The X has not been taken out yet." (English) |
-    | `waste_sentence2_de` | "Der X ist noch nicht rausgestellt." (Deutsch) |
     | `waste_count` | Number of matching waste types |
-    | `tomorrow_iso` | Tomorrow's date YYYY-MM-DD (debugging) |
-    | `tomorrow_de` | Tomorrow's date DD.MM.YYYY (debugging) |
+    | `waste_sentence` | "X and Y will be collected tomorrow." (English) |
+    | `waste_sentence_de` | "Morgen werden X und Y abgeholt." (Deutsch) |
+    | `waste_sentence2` | "X and Y have not been taken out yet." (English) |
+    | `waste_sentence2_de` | "X und Y sind noch nicht rausgestellt." (Deutsch) |
+    | `target_date` | Collection day `YYYY-MM-DD` |
+    | `target_date_de` | Collection day `DD.MM.YYYY` |
+    | `days_ahead` | Days until the collection (1 = tomorrow) |
+    | `tomorrow_iso` / `tomorrow_de` | Tomorrow's date (debugging) |
     | `trigger` | Home Assistant trigger object |
 
   domain: automation
@@ -69,16 +82,13 @@ blueprint:
                   domain: calendar
 
         waste_sensors:
-          name: Waste Sensors
+          name: Waste Sensors (optional)
           description: >
-            Waste sensors from the Waste Collection
-            Schedule integration. Both default and
-            "Numeric Days To" presets are supported.
-
-            Sensors are considered "due tomorrow" if:
-            - state equals `"1"` (Numeric Days To), OR
-            - tomorrow's date appears in the state
-              string (default preset)
+            Leave empty to read the waste types directly from the
+            calendar (recommended). If sensors are selected, only
+            these sensors are checked. All sensor presets of the
+            integration with a day count or a date are supported.
+          default: []
           selector:
             entity:
               multiple: true
@@ -89,16 +99,81 @@ blueprint:
         offset_before:
           name: Trigger Offset
           description: >
-            Time BEFORE the calendar event when the
-            reminder should fire.
+            Offset relative to the start of the calendar event
+            (00:00 of the collection day).
 
             Examples:
             - `-07:00:00` → 17:00 previous day
             - `-15:00:00` → 09:00 previous day
-            - `-01:00:00` → 23:00 previous day
+            - `06:00:00` → 06:00 on the collection day
           default: "-07:00:00"
           selector:
             text:
+
+    notification_section:
+      name: Notification
+      icon: mdi:bell-ring
+      input:
+        notify_targets:
+          name: Notification Targets
+          description: >
+            Notify entities, e.g. `notify.pixel10`, or notify group
+            helpers. Mobile app entities get the confirmation button;
+            all other notify entities receive the plain message.
+
+            Optional: leave empty to skip sending the notification
+            (the additional reminder actions still run).
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: notify
+
+        notification_title:
+          name: Notification Title (optional)
+          description: Supports templates. Leave empty for no title.
+          default: ""
+          selector:
+            text:
+
+        notification_message:
+          name: Notification Message
+          description: >
+            Supports templates.
+
+            Available variables: `waste_sentence`,
+            `waste_sentence_de`, `waste_sentence2`,
+            `waste_sentence2_de`, `waste_list`,
+            `waste_text`, `waste_count`, `target_date_de`.
+          default: "{{ waste_sentence }}"
+          selector:
+            text:
+              multiline: true
+
+        confirmation_button_title:
+          name: Confirmation Button Title
+          description: >
+            Label of the action button shown on mobile app
+            notifications. Tapping it triggers the confirmation
+            workflow.
+          default: "Yes, trash can is outside!"
+          selector:
+            text:
+
+        reminder_actions:
+          name: Additional Reminder Actions
+          description: >
+            Additional actions executed AFTER the default
+            notification. All template variables are available.
+
+            Examples:
+            - TTS announcements
+            - Flash lights
+            - Dashboard updates
+          default: []
+          selector:
+            action:
 
     extra_section:
       name: Additional Triggers & Conditions
@@ -112,6 +187,8 @@ blueprint:
             - Time triggers
             - Zone enter
             - Person arrives home
+
+            For these triggers, the target day is tomorrow.
           default: []
           selector:
             trigger:
@@ -119,76 +196,14 @@ blueprint:
         extra_conditions:
           name: Additional Conditions
           description: >
-            Additional conditions for reminder execution.
+            Additional conditions for reminder execution. They are
+            checked after the waste types have been determined, so
+            the template variables can be used.
 
             These are NOT applied to confirmation actions.
           default: []
           selector:
             condition:
-
-    notification_section:
-      name: Default Notification
-      icon: mdi:bell-ring
-      input:
-        notify_services:
-          name: Notify Services
-          description: >
-            Legacy notify service names, one per line.
-
-            Examples:
-              notify.mobile_app_user_iphone
-              notify.mobile_app_user2_pixel
-
-            Find names under Developer Tools → Actions.
-            Must be legacy `notify.mobile_app_*`
-            services (not notify entities), otherwise
-            the action button won't appear.
-
-            Optional: leave empty to skip sending the
-            notification.
-          default: ""
-          selector:
-            text:
-              multiline: true
-
-        notification_message:
-          name: Notification Message
-          description: >
-            Supports templates.
-
-            Available variables: `waste_sentence`,
-            `waste_sentence_de`, `waste_sentence2`,
-            `waste_sentence2_de`, `waste_list`,
-            `waste_text`, `waste_count`.
-          default: "{{ waste_sentence }}"
-          selector:
-            text:
-              multiline: true
-
-        confirmation_button_title:
-          name: Confirmation Button Title
-          description: >
-            Label of the action button shown on the
-            notification. Tapping this button triggers
-            the confirmation workflow.
-          default: "Yes, trash can is outside!"
-          selector:
-            text:
-
-        reminder_actions:
-          name: Additional Reminder Actions
-          description: >
-            Additional actions executed AFTER the
-            default notification.
-
-            Examples:
-            - TTS announcements
-            - Flash lights
-            - Telegram messages
-            - Dashboard updates
-          default: []
-          selector:
-            action:
 
     confirmation_section:
       name: Confirmation Workflow
@@ -198,109 +213,123 @@ blueprint:
         confirmation_actions:
           name: Actions After Confirmation
           description: >
-            Executed when the notification action
-            button is pressed. The notification is
-            automatically cleared on all targets
-            before these actions run.
+            Executed when the notification action button is pressed.
+            The notification is automatically cleared on all mobile
+            app targets before these actions run.
           default: []
           selector:
             action:
 
+        confirmation_action_id:
+          name: Confirmation Action ID
+          description: >
+            Internal ID of the notification button. Only change it if
+            you use this blueprint in more than one automation: give
+            each automation its own ID (e.g. `WASTE_DONE_HOUSE_2`),
+            otherwise one button press confirms all of them.
+          default: "YES_TRASHCAN_IS_OUTSIDE"
+          selector:
+            text:
+
+    advanced_section:
+      name: Advanced
+      icon: mdi:cog
+      collapsed: true
+      input:
+        actionable_mobile:
+          name: Confirmation Button for Mobile App Entities
+          description: >
+            On: mobile app notify entities are sent through their
+            mobile app action (`notify.mobile_app_<device>`), with
+            confirmation button and automatic clearing.
+
+            Off: all entities are sent via `notify.send_message`
+            (title and message only, no button).
+          default: true
+          selector:
+            boolean:
+
+        notify_services:
+          name: Legacy Notify Services (deprecated)
+          description: >
+            Only for existing setups. Legacy notify action names,
+            one per line, e.g. `notify.mobile_app_pixel_10` or a
+            YAML notify group of mobile apps. They receive the full
+            payload incl. confirmation button. Prefer "Notification
+            Targets" above. Notify entities entered here are handled
+            like entities from that field.
+          default: ""
+          selector:
+            text:
+              multiline: true
+
 mode: restart
-max_exceeded: silent
 
 variables:
+  waste_calendar_var: !input waste_calendar
   waste_sensors_var: !input waste_sensors
-
+  notify_targets_var: !input notify_targets
   notify_services_input: !input notify_services
-
-  notify_services_list: >-
-    {{ notify_services_input.split('\n')
-       | map('trim')
-       | reject('eq', '')
-       | list }}
-
+  actionable_mobile_var: !input actionable_mobile
+  confirmation_action_id_var: !input confirmation_action_id
   confirmation_button_title_var: !input confirmation_button_title
+
+  notification_tag: "{{ 'waste_reminder_' ~ (confirmation_action_id_var | string | lower) }}"
+
+  # Split the targets into mobile app actions (support buttons, tag and
+  # clear_notification) and notify entities (notify.send_message).
+  notify_plan: >-
+    {%- set sel = [notify_targets_var] if notify_targets_var is string
+                  else (notify_targets_var or []) | list -%}
+    {%- set known = states.notify | map(attribute='entity_id') | list -%}
+    {%- set ns = namespace(services=[], entities=[], typed=[]) -%}
+    {%- set lines = ((notify_services_input or '') | string).replace(',', '\n').split('\n') -%}
+    {%- for item in lines | map('trim') | reject('eq', '') -%}
+      {%- if item in known -%}
+        {%- set ns.typed = ns.typed + [item] -%}
+      {%- else -%}
+        {%- set ns.services = ns.services
+              + [item if item.startswith('notify.') else 'notify.' ~ item] -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {%- for e in expand(sel + ns.typed) | map(attribute='entity_id') -%}
+      {%- set ce = config_entry_id(e) -%}
+      {%- set dev = device_attr(e, 'name') -%}
+      {%- if actionable_mobile_var | bool(true) and ce and dev
+            and config_entry_attr(ce, 'domain') == 'mobile_app' -%}
+        {%- set ns.services = ns.services + ['notify.' ~ (('mobile_app_' ~ dev) | slugify)] -%}
+      {%- else -%}
+        {%- set ns.entities = ns.entities + [e] -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {{ {'services': ns.services | unique | list,
+        'entities': ns.entities | unique | list} }}
+
+  mobile_services: "{{ notify_plan.services }}"
+  notify_entities: "{{ notify_plan.entities }}"
+
+  # Collection day: day of the calendar event, otherwise tomorrow.
+  target_date: >-
+    {%- set ev = trigger.calendar_event if trigger is defined
+                 and trigger.calendar_event is defined else none -%}
+    {%- if ev and ev.start -%}
+      {%- set s = ev.start | string -%}
+      {%- if 'T' in s -%}
+        {{ as_local(as_datetime(s)).strftime('%Y-%m-%d') }}
+      {%- else -%}
+        {{ s[:10] }}
+      {%- endif -%}
+    {%- else -%}
+      {{ (now() + timedelta(days=1)).strftime('%Y-%m-%d') }}
+    {%- endif -%}
+
+  target_date_de: "{{ strptime(target_date | string, '%Y-%m-%d').strftime('%d.%m.%Y') }}"
+
+  days_ahead: "{{ (strptime(target_date | string, '%Y-%m-%d').date() - now().date()).days }}"
 
   tomorrow_iso: "{{ (now() + timedelta(days=1)).strftime('%Y-%m-%d') }}"
 
   tomorrow_de: "{{ (now() + timedelta(days=1)).strftime('%d.%m.%Y') }}"
-
-  waste_list: >-
-    {% set t_iso = (now() + timedelta(days=1)).strftime('%Y-%m-%d') %}
-    {% set t_de = (now() + timedelta(days=1)).strftime('%d.%m.%Y') %}
-    {% set ns = namespace(items=[]) %}
-    {% for s in waste_sensors_var %}
-      {% set state_str = states(s) %}
-      {% set is_due = (state_str == '1')
-                   or (t_iso in state_str)
-                   or (t_de in state_str) %}
-      {% if is_due %}
-        {% set raw = state_attr(s, 'friendly_name') or s %}
-        {% set name = raw
-             | regex_replace('^Waste Collection Schedule\\s+', '')
-             | regex_replace('\\s*\\([^)]*\\)\\s*$', '')
-             | trim %}
-        {% set ns.items = ns.items + [name] %}
-      {% endif %}
-    {% endfor %}
-    {{ ns.items }}
-
-  waste_count: "{{ waste_list | length }}"
-
-  waste_text: "{{ waste_list | join(', ') }}"
-
-  waste_sentence: >-
-    {% set l = waste_list %}
-    {% set n = l | length %}
-
-    {% if n == 0 %}
-      No waste collection is due tomorrow.
-    {% elif n == 1 %}
-      {{ l[0] }} will be collected tomorrow.
-    {% else %}
-      {{ l[:-1] | join(', ') }} and {{ l[-1] }}
-      will be collected tomorrow.
-    {% endif %}
-
-  waste_sentence_de: >-
-    {% set l = waste_list %}
-    {% set n = l | length %}
-
-    {% if n == 0 %}
-      Morgen findet keine Müllabfuhr statt.
-    {% elif n == 1 %}
-      Morgen wird {{ l[0] }} abgeholt.
-    {% else %}
-      Morgen werden {{ l[:-1] | join(', ') }}
-      und {{ l[-1] }} abgeholt.
-    {% endif %}
-
-  waste_sentence2: >-
-    {% set l = waste_list %}
-    {% set n = l | length %}
-
-    {% if n == 0 %}
-      Nothing needs to be taken out.
-    {% elif n == 1 %}
-      The {{ l[0] }} has not been taken out yet.
-    {% else %}
-      {{ l[:-1] | join(', ') }} and {{ l[-1] }}
-      have not been taken out yet.
-    {% endif %}
-
-  waste_sentence2_de: >-
-    {% set l = waste_list %}
-    {% set n = l | length %}
-
-    {% if n == 0 %}
-      Es muss nichts rausgestellt werden.
-    {% elif n == 1 %}
-      Der {{ l[0] }} ist noch nicht rausgestellt.
-    {% else %}
-      {{ l[:-1] | join(', ') }} und {{ l[-1] }}
-      sind noch nicht rausgestellt.
-    {% endif %}
 
 triggers:
   - trigger: calendar
@@ -312,7 +341,7 @@ triggers:
   - trigger: event
     event_type: mobile_app_notification_action
     event_data:
-      action: YES_TRASHCAN_IS_OUTSIDE
+      action: !input confirmation_action_id
     id: confirmation
 
   - triggers: !input extra_triggers
@@ -320,59 +349,221 @@ triggers:
 conditions: []
 
 actions:
+  - alias: Read the calendar events of the collection day
+    action: calendar.get_events
+    target:
+      entity_id: "{{ waste_calendar_var }}"
+    data:
+      start_date_time: "{{ target_date }} 00:00:00"
+      end_date_time: >-
+        {{ (strptime(target_date | string, '%Y-%m-%d') + timedelta(days=1)).strftime('%Y-%m-%d') }} 00:00:00
+    response_variable: calendar_response
+    continue_on_error: true
+
+  - alias: Determine the waste types and build the texts
+    variables:
+      waste_list: >-
+        {%- set t_iso = target_date | string -%}
+        {%- set t_de = target_date_de | string -%}
+        {%- set t_us = strptime(t_iso, '%Y-%m-%d').strftime('%m/%d/%Y') -%}
+        {%- set d = days_ahead | int -%}
+        {%- set words = {0: ['today', 'heute'], 1: ['tomorrow', 'morgen']} -%}
+        {%- set ns = namespace(items=[]) -%}
+        {%- set sensors = [waste_sensors_var] if waste_sensors_var is string
+                          else (waste_sensors_var or []) | list -%}
+        {%- if sensors | count > 0 -%}
+          {%- for s in sensors -%}
+            {%- set st = states(s) | string | trim -%}
+            {%- set stl = st | lower -%}
+            {%- set m = stl | regex_findall('\\bin (\\d+) days?\\b') -%}
+            {%- set due = (st | is_number and st | float == d)
+                       or (m | count > 0 and m[0] | int == d)
+                       or stl in words.get(d, [])
+                       or t_iso in st or t_de in st or t_us in st -%}
+            {%- if due -%}
+              {%- set raw = state_attr(s, 'friendly_name') or s -%}
+              {%- set ns.items = ns.items + [raw | string] -%}
+            {%- endif -%}
+          {%- endfor -%}
+        {%- else -%}
+          {%- set resp = calendar_response if calendar_response is defined
+                         and calendar_response is mapping else {} -%}
+          {%- set cal = resp.get(waste_calendar_var) or {} -%}
+          {%- for ev in cal.get('events', []) -%}
+            {%- set ns.items = ns.items + [ev.summary | string] -%}
+          {%- endfor -%}
+        {%- endif -%}
+        {%- set ns2 = namespace(names=[]) -%}
+        {%- for raw in ns.items -%}
+          {%- set name = raw
+               | regex_replace('^Waste Collection Schedule\\s+', '')
+               | regex_replace('\\s*\\([^)]*\\)\\s*$', '')
+               | trim -%}
+          {%- if name and name not in ns2.names -%}
+            {%- set ns2.names = ns2.names + [name] -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {{ ns2.names }}
+
+      waste_count: "{{ waste_list | count }}"
+
+      waste_text: "{{ waste_list | join(', ') }}"
+
+      # All sentences are built on ONE line. Line breaks in the message
+      # made Android show only the first line (= only the first waste
+      # type) in the collapsed notification.
+      waste_join_en: >-
+        {%- set l = waste_list -%}
+        {%- if l | count > 1 -%}
+        {{ l[:-1] | join(', ') }} and {{ l[-1] }}
+        {%- else -%}
+        {{ l | join('') }}
+        {%- endif -%}
+
+      waste_join_de: >-
+        {%- set l = waste_list -%}
+        {%- if l | count > 1 -%}
+        {{ l[:-1] | join(', ') }} und {{ l[-1] }}
+        {%- else -%}
+        {{ l | join('') }}
+        {%- endif -%}
+
+      day_en: >-
+        {%- set d = days_ahead | int -%}
+        {%- if d == 1 -%}tomorrow
+        {%- elif d == 0 -%}today
+        {%- else -%}on {{ target_date }}
+        {%- endif -%}
+
+      day_de: >-
+        {%- set d = days_ahead | int -%}
+        {%- if d == 1 -%}Morgen
+        {%- elif d == 0 -%}Heute
+        {%- else -%}Am {{ target_date_de }}
+        {%- endif -%}
+
+      waste_sentence: >-
+        {%- set n = waste_count | int -%}
+        {%- if n == 0 -%}
+        No waste collection is due {{ day_en }}.
+        {%- else -%}
+        {{ waste_join_en }} will be collected {{ day_en }}.
+        {%- endif -%}
+
+      waste_sentence_de: >-
+        {%- set n = waste_count | int -%}
+        {%- if n == 0 -%}
+        {{ day_de }} findet keine Müllabfuhr statt.
+        {%- elif n == 1 -%}
+        {{ day_de }} wird {{ waste_join_de }} abgeholt.
+        {%- else -%}
+        {{ day_de }} werden {{ waste_join_de }} abgeholt.
+        {%- endif -%}
+
+      waste_sentence2: >-
+        {%- set n = waste_count | int -%}
+        {%- if n == 0 -%}
+        Nothing needs to be taken out.
+        {%- elif n == 1 -%}
+        The {{ waste_join_en }} has not been taken out yet.
+        {%- else -%}
+        {{ waste_join_en }} have not been taken out yet.
+        {%- endif -%}
+
+      waste_sentence2_de: >-
+        {%- set n = waste_count | int -%}
+        {%- if n == 0 -%}
+        Es muss nichts rausgestellt werden.
+        {%- elif n == 1 -%}
+        {{ waste_join_de }} ist noch nicht rausgestellt.
+        {%- else -%}
+        {{ waste_join_de }} sind noch nicht rausgestellt.
+        {%- endif -%}
+
+      notification_message_var: !input notification_message
+      notification_title_var: !input notification_title
+
   - choose:
       - alias: Confirmation received
         conditions:
           - condition: trigger
             id: confirmation
-
         sequence:
-          - alias: Clear notification on all targets
+          - alias: Clear the notification on all mobile app targets
             repeat:
-              for_each: "{{ notify_services_list }}"
-
+              for_each: "{{ mobile_services }}"
               sequence:
                 - alias: Clear notification
                   action: "{{ repeat.item }}"
-
+                  continue_on_error: true
                   data:
                     message: clear_notification
-
                     data:
-                      tag: trashcan_done
+                      tag: "{{ notification_tag }}"
 
           - alias: Execute user confirmation actions
             sequence: !input confirmation_actions
 
     default:
+      # The calendar fires once per event. Several waste types on the same
+      # day = several triggers within milliseconds. In restart mode the
+      # short delay lets only the last run continue (debounce).
+      - alias: Debounce simultaneous calendar triggers
+        delay:
+          seconds: 2
+
       - alias: Skip if no waste is due
         if:
           - condition: template
             value_template: "{{ waste_count | int == 0 }}"
         then:
-          - stop: "No waste collection due — nothing to notify."
+          - stop: "No waste collection due, nothing to notify."
 
       - alias: Check additional conditions
         if:
           - condition: and
             conditions: !input extra_conditions
-
         then:
-          - repeat:
-              for_each: "{{ notify_services_list }}"
-
+          - alias: Send actionable notification to mobile app targets
+            repeat:
+              for_each: "{{ mobile_services }}"
               sequence:
                 - alias: Send reminder notification
                   action: "{{ repeat.item }}"
+                  continue_on_error: true
+                  data: >-
+                    {%- set payload = {
+                          'message': notification_message_var | string,
+                          'data': {
+                            'tag': notification_tag,
+                            'actions': [{
+                              'action': confirmation_action_id_var | string,
+                              'title': confirmation_button_title_var | string
+                            }]
+                          }
+                        } -%}
+                    {%- set title = (notification_title_var or '') | string | trim -%}
+                    {%- if title -%}
+                      {%- set payload = dict(payload, title=title) -%}
+                    {%- endif -%}
+                    {{ payload }}
 
-                  data:
-                    message: !input notification_message
-
-                    data:
-                      actions:
-                        - action: YES_TRASHCAN_IS_OUTSIDE
-                          title: "{{ confirmation_button_title_var }}"
-                      tag: trashcan_done
+          - alias: Send plain notification to all other notify entities
+            if:
+              - condition: template
+                value_template: "{{ notify_entities | count > 0 }}"
+            then:
+              - action: notify.send_message
+                continue_on_error: true
+                target:
+                  entity_id: "{{ notify_entities }}"
+                data: >-
+                  {%- set payload = {'message': notification_message_var | string} -%}
+                  {%- set title = (notification_title_var or '') | string | trim -%}
+                  {%- if title -%}
+                    {%- set payload = dict(payload, title=title) -%}
+                  {%- endif -%}
+                  {{ payload }}
 
           - alias: Execute additional reminder actions
             sequence: !input reminder_actions
